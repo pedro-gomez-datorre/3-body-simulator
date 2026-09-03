@@ -133,9 +133,17 @@ presets = []
 preset_number = ''
 
 GM = 100
-dt = 0.005
-TRAIL_LENGTH = 600
+DT_MIN = 0.0001
+DT_MAX = 0.05
+TIME_PER_FRAME = 0.05
+TARGET_FPS = 60
+SEG = 0.02
+MAX_SUBSTEPS = 2000
 VECTOR_SCALE = 40
+
+last_acc = None
+current_dt = DT_MAX
+substep_count = 0
 
 running = False
 
@@ -210,6 +218,15 @@ def draw_distance():
     y = 600 - text.get_height() - 15
 
     screen.blit(text, (x, y))
+
+def draw_step_info():
+    text = font.render(
+        f"dt: {current_dt:.6f}   substeps: {substep_count}",
+        True,
+        (0, 0, 0)
+    )
+
+    screen.blit(text, (15, 600 - text.get_height() - 15))
 
 def get_speed(body):
     return np.linalg.norm(body["vel"])
@@ -293,12 +310,13 @@ def set_body_count(count):
                 "mass": 1,
                 "radius": 15,
                 "color": (0, 200, 0),
-                "trail": [],
                 "vector": np.array([0.0, 0.0])
             })
 
     display_body = None
     selected_body = None
+
+    invalidate_acc()
 
 def set_speed_angle(body, speed, angle):
     angle_rad = math.radians(angle)
@@ -317,7 +335,6 @@ def setup():
         "mass": 1000,
         "radius": 15,
         "color": (255, 0, 0),
-        "trail": [],
         "vector": np.array([0.0, 0.0])
     })
 
@@ -327,7 +344,6 @@ def setup():
         "mass": 1,
         "radius": 15,
         "color": (0, 150, 255),
-        "trail": [],
         "vector": np.array([0.0, 0.0])
     })
 
@@ -337,11 +353,11 @@ def setup():
         "mass": 1,
         "radius": 15,
         "color": (0, 200, 0),
-        "trail": [],
         "vector": np.array([0.0, 0.0])
     })
 
     load_presets_from_file()
+    invalidate_acc()
 
 def draw():
     screen.fill((255, 255, 255))
@@ -360,6 +376,8 @@ def draw():
             selected_body["pos"] = screen_to_world(
                 np.array(pygame.mouse.get_pos(), dtype=float)
             )
+
+            invalidate_acc()
 
         for body in bodies:
             vector = body["vector"]
@@ -403,18 +421,6 @@ def draw():
             )
 
     else:
-        update_bodies()
-
-        for body in bodies:
-            if len(body["trail"]) > 1:
-                pygame.draw.lines(
-                    screen,
-                    body["color"],
-                    False,
-                    [world_to_screen(p).astype(int) for p in body["trail"]],
-                    max(1, int(2 * zoom))
-                )
-
         for body in bodies:
             screen_pos = world_to_screen(body["pos"])
 
@@ -585,9 +591,17 @@ def draw():
     screen.blit(font.render("HELP", True, text_color), (40, 30))
 
     draw_distance()
+
+    if running:
+        draw_step_info()
+
     draw_tooltip()
 
-def update_bodies():
+def invalidate_acc():
+    global last_acc
+    last_acc = None
+
+def compute_accelerations():
     acc = [np.array([0.0, 0.0]) for _ in bodies]
 
     for i in range(len(bodies)):
@@ -600,19 +614,68 @@ def update_bodies():
 
             force = GM / (d ** 3)
 
-            ai = r.copy() * (force * bodies[j]["mass"])
-            aj = r.copy() * (-force * bodies[i]["mass"])
+            acc[i] += r * (force * bodies[j]["mass"])
+            acc[j] += r * (-force * bodies[i]["mass"])
 
-            acc[i] += ai
-            acc[j] += aj
+    return acc
+
+def compute_step_dt():
+    step_dt = DT_MAX
 
     for i in range(len(bodies)):
-        bodies[i]["vel"] += acc[i] * dt
-        bodies[i]["pos"] += bodies[i]["vel"] * dt
-        bodies[i]["trail"].append(bodies[i]["pos"].copy())
+        for j in range(i + 1, len(bodies)):
+            r = bodies[j]["pos"] - bodies[i]["pos"]
+            d = np.linalg.norm(r)
 
-        if len(bodies[i]["trail"]) > TRAIL_LENGTH:
-            bodies[i]["trail"].pop(0)
+            if d == 0:
+                continue
+
+            m_total = bodies[i]["mass"] + bodies[j]["mass"]
+
+            if m_total <= 0:
+                continue
+
+            t_ff = np.sqrt(d ** 3 / (GM * m_total))
+            step_dt = min(step_dt, SEG * t_ff)
+
+    return max(DT_MIN, min(DT_MAX, step_dt))
+
+def integrate(step_dt):
+    global last_acc
+
+    if last_acc is None or len(last_acc) != len(bodies):
+        last_acc = compute_accelerations()
+
+    half = step_dt * 0.5
+
+    for i in range(len(bodies)):
+        bodies[i]["vel"] += last_acc[i] * half
+        bodies[i]["pos"] += bodies[i]["vel"] * step_dt
+
+    new_acc = compute_accelerations()
+
+    for i in range(len(bodies)):
+        bodies[i]["vel"] += new_acc[i] * half
+
+    last_acc = new_acc
+
+def step_physics():
+    global current_dt, substep_count
+
+    remaining = TIME_PER_FRAME
+    substep_count = 0
+
+    while remaining > 0 and substep_count < MAX_SUBSTEPS:
+        step_dt = compute_step_dt()
+
+        if step_dt > remaining:
+            step_dt = remaining
+
+        integrate(step_dt)
+
+        remaining -= step_dt
+        current_dt = step_dt
+        substep_count += 1
 
 def update_velocity_vector():
     if display_body is not None:
@@ -839,6 +902,8 @@ def mouse_released(event):
                 velocity_body["vel"] = velocity * 0.025
                 velocity_body["vector"] = velocity.copy() * 0.025
 
+                invalidate_acc()
+
             velocity_body = None
             velocity_start = None
 
@@ -962,6 +1027,7 @@ def key_pressed(event):
             if event.key == pygame.K_RETURN:
                 if mass_input != "":
                     display_body["mass"] = float(mass_input)
+                    invalidate_acc()
 
                 editing_mass = False
 
@@ -977,6 +1043,7 @@ def key_pressed(event):
             if event.key == pygame.K_RETURN:
                 if pos_x_input != "":
                     display_body["pos"][0] = float(pos_x_input)
+                    invalidate_acc()
 
                 editing_pos_x = False
 
@@ -992,6 +1059,7 @@ def key_pressed(event):
             if event.key == pygame.K_RETURN:
                 if pos_y_input != "":
                     display_body["pos"][1] = float(pos_y_input)
+                    invalidate_acc()
 
                 editing_pos_y = False
 
@@ -1110,10 +1178,8 @@ def load_default_preset():
         body["vel"] = np.array([data["vel_x"], data["vel_y"]])
         body["mass"] = data["mass"]
         body["vector"] = np.array([data["vector_x"], data["vector_y"]])
-        body["trail"].clear()
 
-    for body in bodies:
-        body["trail"].clear()
+    invalidate_acc()
 
 def load_preset(index):
     global display_body
@@ -1149,7 +1215,7 @@ def load_preset(index):
             data["vector_y"]
         ])
 
-        body["trail"].clear()
+    invalidate_acc()
 
     display_body = None
 
@@ -1195,5 +1261,9 @@ while True:
         except tk.TclError:
             help_window = None
 
+    if running:
+        step_physics()
+
     draw()
     pygame.display.flip()
+    clock.tick(TARGET_FPS)
