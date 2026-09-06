@@ -144,6 +144,7 @@ VECTOR_SCALE = 40
 last_acc = None
 current_dt = DT_MAX
 substep_count = 0
+sim_time = 0.0
 
 running = False
 
@@ -219,6 +220,27 @@ def draw_distance():
 
     screen.blit(text, (x, y))
 
+def format_time(seconds):
+    if seconds < 60:
+        return f"{seconds:.2f} s"
+
+    minutes, secs = divmod(seconds, 60)
+
+    if minutes < 60:
+        return f"{int(minutes)}m {secs:04.1f}s"
+
+    hours, minutes = divmod(int(minutes), 60)
+
+    if hours < 24:
+        return f"{hours}h {minutes:02d}m {int(secs):02d}s"
+
+    days, hours = divmod(hours, 24)
+    return f"{days}d {hours:02d}h {minutes:02d}m"
+
+def draw_time():
+    text = Font.render(f"Time: {format_time(sim_time)}", True, (0, 0, 0))
+    screen.blit(text, (15, 600 - text.get_height() - 15))
+
 def draw_step_info():
     text = font.render(
         f"dt: {current_dt:.6f}   substeps: {substep_count}",
@@ -226,7 +248,7 @@ def draw_step_info():
         (0, 0, 0)
     )
 
-    screen.blit(text, (15, 600 - text.get_height() - 15))
+    screen.blit(text, (15, 600 - text.get_height() - 36))
 
 def get_speed(body):
     return np.linalg.norm(body["vel"])
@@ -591,6 +613,7 @@ def draw():
     screen.blit(font.render("HELP", True, text_color), (40, 30))
 
     draw_distance()
+    draw_time()
 
     if running:
         draw_step_info()
@@ -660,7 +683,7 @@ def integrate(step_dt):
     last_acc = new_acc
 
 def step_physics():
-    global current_dt, substep_count
+    global current_dt, substep_count, sim_time
 
     remaining = TIME_PER_FRAME
     substep_count = 0
@@ -675,6 +698,7 @@ def step_physics():
 
         remaining -= step_dt
         current_dt = step_dt
+        sim_time += step_dt
         substep_count += 1
 
 def update_velocity_vector():
@@ -1169,6 +1193,9 @@ def load_presets_from_file():
         presets = []
 
 def load_default_preset():
+    global sim_time
+    sim_time = 0.0
+
     for i in range(len(bodies)):
         body = bodies[i]
         data = DEFAULT_PRESET[i]
@@ -1183,9 +1210,12 @@ def load_default_preset():
 
 def load_preset(index):
     global display_body
+    global sim_time
 
     if index < 0 or index >= len(presets):
         return
+
+    sim_time = 0.0
 
     preset = presets[index]
 
