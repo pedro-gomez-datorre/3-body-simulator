@@ -145,6 +145,7 @@ last_acc = None
 current_dt = DT_MAX
 substep_count = 0
 sim_time = 0.0
+initial_energy = None
 
 running = False
 
@@ -642,6 +643,35 @@ def compute_accelerations():
 
     return acc
 
+def compute_energy():
+    kinetic = 0.0
+    potential = 0.0
+
+    for i in range(len(bodies)):
+        speed = np.linalg.norm(bodies[i]["vel"])
+        kinetic += 0.5 * bodies[i]["mass"] * speed ** 2
+
+        for j in range(i + 1, len(bodies)):
+            r = bodies[j]["pos"] - bodies[i]["pos"]
+            d = np.linalg.norm(r)
+
+            if d == 0:
+                continue
+
+            potential -= GM * bodies[i]["mass"] * bodies[j]["mass"] / d
+
+    return kinetic + potential
+
+def reset_energy():
+    global initial_energy
+    initial_energy = None
+
+def energy_drift():
+    if initial_energy is None or initial_energy == 0:
+        return None
+
+    return (compute_energy() - initial_energy) / abs(initial_energy)
+
 def compute_step_dt():
     step_dt = DT_MAX
 
@@ -683,7 +713,10 @@ def integrate(step_dt):
     last_acc = new_acc
 
 def step_physics():
-    global current_dt, substep_count, sim_time
+    global current_dt, substep_count, sim_time, initial_energy
+
+    if initial_energy is None:
+        initial_energy = compute_energy()
 
     remaining = TIME_PER_FRAME
     substep_count = 0
@@ -1195,6 +1228,7 @@ def load_presets_from_file():
 def load_default_preset():
     global sim_time
     sim_time = 0.0
+    reset_energy()
 
     for i in range(len(bodies)):
         body = bodies[i]
@@ -1216,6 +1250,7 @@ def load_preset(index):
         return
 
     sim_time = 0.0
+    reset_energy()
 
     preset = presets[index]
 
